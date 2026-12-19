@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Workers Debug Server</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #161b21; --panel2: #1c232b; --line: #2a333d; --text: #d8dee6;
+    --muted: #8793a1; --accent: #4ea1ff; --err: #ff6b6b; --errbg: #3a1d20; --usr: #6cc6ff;
+    --usrbg: #15283a; --ok: #4cd18b; --warn: #f2c14e; --stop: #6b7683;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, "SF Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 13px/1.4 system-ui, "Segoe UI", sans-serif; height: 100vh; display: flex; flex-direction: column; }
+  header { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  header h1 { font-size: 14px; margin: 0; font-weight: 600; letter-spacing: .2px; }
+  header .sp { flex: 1; }
+  select, input[type=text], button { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 5px; padding: 4px 8px; font: inherit; }
+  button { cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.on { background: #12324f; border-color: var(--accent); color: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--stop); margin-right: 6px; }
+  .dot.live { background: var(--ok); box-shadow: 0 0 6px var(--ok); }
+  nav { display: flex; gap: 2px; padding: 0 14px; background: var(--panel); border-bottom: 1px solid var(--line); }
+  nav button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 8px 12px; color: var(--muted); }
+  nav button.active { color: var(--text); border-bottom-color: var(--accent); }
+  nav .badge { background: var(--err); color: #fff; border-radius: 8px; padding: 0 6px; font-size: 11px; margin-left: 6px; }
+  main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .page { display: none; flex: 1; min-height: 0; flex-direction: column; }
+  .page.active { display: flex; }
+  .bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 14px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  .bar label { color: var(--muted); display: inline-flex; align-items: center; gap: 4px; }
+  .bar .info { color: var(--muted); margin-left: auto; font-family: var(--mono); font-size: 12px; }
+  .scroll { flex: 1; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; font-family: var(--mono); font-size: 12px; }
+  th { position: sticky; top: 0; background: var(--panel2); text-align: left; font-weight: 600; color: var(--muted); padding: 5px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; z-index: 1; font-family: system-ui, "Segoe UI", sans-serif; }
+  td { padding: 3px 8px; border-bottom: 1px solid #1d242c; white-space: nowrap; }
+  td.msg { white-space: normal; min-width: 240px; }
+  td.num, th.num { text-align: right; }
+  tr.err td { background: var(--errbg); color: #ffd6d6; }
+  tr.err td.msg { color: var(--err); font-weight: 600; }
+  tr.usr td { background: var(--usrbg); }
+  tr.usr td.msg { color: var(--usr); }
+  tr:hover td { background: #222b35; }
+  tr.sel td { outline: 1px solid var(--accent); }
+  .state { padding: 1px 7px; border-radius: 9px; font-size: 11px; font-family: system-ui, sans-serif; }
+  .s-Running { background: #123b27; color: var(--ok); }
+  .s-Initializing { background: #3b3312; color: var(--warn); }
+  .s-Exiting { background: #3b2a12; color: #ffa94d; }
+  .s-Stopped { background: #262c33; color: var(--stop); }
+  .tree { display: inline-block; color: var(--muted); white-space: pre; }
+  .wname { cursor: pointer; color: var(--text); }
+  .wname:hover { color: var(--accent); text-decoration: underline; }
+  .hidden { display: none !important; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); font-family: system-ui, sans-serif; }
+  .appcard { margin: 0 14px; color: var(--muted); font-size: 12px; padding: 6px 0; }
+  .appcard b { color: var(--text); font-weight: 500; }
+  .cols { position: relative; }
+  .cols .menu { position: absolute; top: 110%; left: 0; background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; z-index: 5; display: none; min-width: 170px; }
+  .cols.open .menu { display: block; }
+  .cols .menu label { display: flex; padding: 2px 0; color: var(--text); }
+  .errtxt { color: var(--err); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Workers Debug Server</h1>
+  <span id="conn"><span class="dot"></span>no application</span>
+  <span class="sp"></span>
+  <label style="color:var(--muted)">Application
+    <select id="app"></select>
+  </label>
+</header>
+<nav>
+  <button data-page="mgr" class="active">Application Manager</button>
+  <button data-page="log">Message Log<span id="errBadge" class="badge hidden">0</span></button>
+</nav>
+<main>
+  <section id="mgr" class="page active">
+    <div class="appcard" id="appcard"></div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th>Worker ID</th><th>State</th><th class="num">Queue</th><th class="num">Handled</th><th class="num">Errors</th><th>Last Case</th><th class="num">Running for</th></tr></thead>
+        <tbody id="tree"></tbody>
+      </table>
+      <div id="treeEmpty" class="empty">Waiting for a Workers application to connect.<br>Start the app with <code>App::new(..).with_debug_server("&lt;this host&gt;:5401")</code>.</div>
+    </div>
+  </section>
+
+  <section id="log" class="page">
+    <div class="bar">
+      <input type="text" id="filter" placeholder="Filter (worker, case, message)… e.g. I2C or Read" size="34">
+      <label><input type="checkbox" id="kMsg" checked>Messages</label>
+      <label><input type="checkbox" id="kErr" checked>Errors</label>
+      <label><input type="checkbox" id="kUsr" checked>User</label>
+      <span class="cols" id="cols"><button id="colsBtn">Columns ▾</button><div class="menu" id="colsMenu"></div></span>
+      <button id="follow" class="on" title="Keep the newest row in view">Auto-scroll</button>
+      <button id="pause" title="Stop updating the table">Pause</button>
+      <button id="clear">Clear Log</button>
+      <button id="live" title="Write every new row to a CSV file on the Debug Server">Live Logging</button>
+      <button id="export">Export CSV</button>
+      <span class="info" id="info"></span>
+    </div>
+    <div class="scroll" id="logScroll">
+      <table>
+        <thead><tr id="logHead"></tr></thead>
+        <tbody id="logBody"></tbody>
+      </table>
+      <div id="logEmpty" class="empty hidden">No messages yet.</div>
+    </div>
+  </section>
+</main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const COLS = [
+  { k: "time", t: "Time/Date", on: true },
+  { k: "enq_worker", t: "Enque Worker", on: true },
+  { k: "enq_case", t: "Enque Case", on: true },
+  { k: "deq_worker", t: "Deque Worker", on: true },
+  { k: "deq_case", t: "Deque Case", on: true },
+  { k: "priority", t: "Priority", on: true },
+  { k: "message", t: "Message", on: true, cls: "msg" },
+  { k: "dur", t: "Dur (ms)", on: true, cls: "num" },
+  { k: "queue", t: "Queue", on: false, cls: "num" },
+  { k: "count", t: "Count (sec)", on: true, cls: "num", fixed: true },
+];
+const MAX_SHOWN = 5000;
+let st = { app: "", rows: [], lastSeq: 0, paused: false, follow: true, apps: [], selWorker: null, errors: 0 };
+try { const saved = JSON.parse(localStorage.getItem("wds.cols") || "null"); if (saved) COLS.forEach(c => { if (!c.fixed && c.k in saved) c.on = saved[c.k]; }); } catch (e) {}
+
+// --- tabs
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => showPage(b.dataset.page));
+function showPage(p) {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x.dataset.page === p));
+  document.querySelectorAll(".page").forEach(x => x.classList.toggle("active", x.id === p));
+  if (p === "log") renderLog(true);
+}
+
+// --- columns menu
+function buildCols() {
+  $("colsMenu").innerHTML = COLS.map((c, i) => `<label><input type="checkbox" data-i="${i}" ${c.on ? "checked" : ""} ${c.fixed ? "disabled" : ""}>${c.t}</label>`).join("");
+  $("colsMenu").querySelectorAll("input").forEach(inp => inp.onchange = () => {
+    COLS[+inp.dataset.i].on = inp.checked;
+    try { localStorage.setItem("wds.cols", JSON.stringify(Object.fromEntries(COLS.map(c => [c.k, c.on])))); } catch (e) {}
+    renderLog(true);
+  });
+  $("logHead").innerHTML = COLS.filter(c => c.on).map(c => `<th class="${c.cls || ""}">${c.t}</th>`).join("");
+}
+$("colsBtn").onclick = e => { e.stopPropagation(); $("cols").classList.toggle("open"); };
+document.addEventListener("click", e => { if (!$("cols").contains(e.target)) $("cols").classList.remove("open"); });
+
+// --- formatting
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pad = (n, w = 2) => String(n).padStart(w, "0");
+function fmtTime(ms) { const d = new Date(ms); return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}.${pad(d.getMilliseconds(), 3)}`; }
+function fmtDur(ms) { if (ms < 0) ms = 0; const s = Math.floor(ms / 1000); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return h ? `${h}h ${pad(m)}m` : m ? `${m}m ${pad(s % 60)}s` : `${s}s`; }
+function cell(r, k) {
+  switch (k) {
+    case "time": return fmtTime(r.epoch_ms);
+    case "dur": return r.duration_ms == null ? "" : r.duration_ms.toFixed(r.duration_ms < 10 ? 3 : 1);
+    case "queue": return r.queue_depth ?? "";
+    case "count": return r.count_sec.toFixed(6);
+    default: return r[k] ?? "";
+  }
+}
+
+// --- filtering
+function matches(r) {
+  if (r.kind === "Message" && !$("kMsg").checked) return false;
+  if (r.kind === "Error" && !$("kErr").checked) return false;
+  if (r.kind === "User" && !$("kUsr").checked) return false;
+  if (st.selWorker && r.enq_worker !== st.selWorker && r.deq_worker !== st.selWorker && r.enq_worker !== st.selWorker + " (pump)") return false;
+  const f = $("filter").value.trim().toLowerCase();
+  if (!f) return true;
+  return (r.enq_worker + " " + r.enq_case + " " + r.deq_worker + " " + r.deq_case + " " + (r.message || "")).toLowerCase().includes(f);
+}
+["filter", "kMsg", "kErr", "kUsr"].forEach(id => $(id).addEventListener("input", () => renderLog(true)));
+
+function rowHtml(r) {
+  const cls = r.kind === "Error" ? "err" : r.kind === "User" ? "usr" : "";
+  return `<tr class="${cls}">` + COLS.filter(c => c.on).map(c => `<td class="${c.cls || ""}">${esc(cell(r, c.k))}</td>`).join("") + "</tr>";
+}
+
+let rendered = 0;
+function renderLog(full) {
+  if (st.paused && !full) return;
+  buildColsHeadOnly();
+  const body = $("logBody");
+  const shown = st.rows.filter(matches);
+  const slice = shown.slice(-MAX_SHOWN);
+  if (full || rendered === 0) {
+    body.innerHTML = slice.map(rowHtml).join("");
+  } else {
+    body.innerHTML = slice.map(rowHtml).join("");
+  }
+  rendered = slice.length;
+  $("logEmpty").classList.toggle("hidden", st.rows.length > 0);
+  const hidden = st.rows.length - shown.length;
+  $("info").textContent = `${shown.length.toLocaleString()} shown` + (shown.length > MAX_SHOWN ? ` (last ${MAX_SHOWN.toLocaleString()} drawn)` : "") +
+    (hidden ? ` · ${hidden.toLocaleString()} filtered` : "") + (st.selWorker ? ` · worker: ${st.selWorker} ✕` : "") + ` · ${st.errors} error(s)`;
+  if (st.follow) { const sc = $("logScroll"); sc.scrollTop = sc.scrollHeight; }
+}
+let headSig = "";
+function buildColsHeadOnly() { const sig = COLS.map(c => c.on ? 1 : 0).join(""); if (sig !== headSig) { headSig = sig; $("logHead").innerHTML = COLS.filter(c => c.on).map(c => `<th class="${c.cls || ""}">${c.t}</th>`).join(""); } }
+$("info").onclick = () => { if (st.selWorker) { st.selWorker = null; renderLog(true); } };
+
+// --- buttons
+$("follow").onclick = () => { st.follow = !st.follow; $("follow").classList.toggle("on", st.follow); };
+$("logScroll").addEventListener("wheel", e => { if (e.deltaY < 0 && st.follow) { st.follow = false; $("follow").classList.remove("on"); } });
+$("pause").onclick = () => { st.paused = !st.paused; $("pause").classList.toggle("on", st.paused); $("pause").textContent = st.paused ? "Paused" : "Pause"; if (!st.paused) renderLog(true); };
+$("clear").onclick = async () => { if (!st.app) return; await fetch(`/api/clear?app=${encodeURIComponent(st.app)}`, { method: "POST" }); st.rows = []; st.errors = 0; renderLog(true); };
+$("live").onclick = async () => {
+  if (!st.app) return;
+  const a = st.apps.find(x => x.key === st.app); const on = !(a && a.live_logging);
+  const r = await (await fetch(`/api/logging?app=${encodeURIComponent(st.app)}&on=${on ? 1 : 0}`, { method: "POST" })).json();
+  if (!r.ok) alert("Live Logging failed: " + r.error);
+  pollApps();
+};
+$("export").onclick = () => { if (st.app) location.href = `/api/log.csv?app=${encodeURIComponent(st.app)}`; };
+$("app").onchange = () => selectApp($("app").value);
+
+function selectApp(k) {
+  st.app = k; st.rows = []; st.lastSeq = 0; st.errors = 0; st.selWorker = null; rendered = 0;
+  renderLog(true); pollLog();
+}
+
+// --- Application Manager
+function renderTree(a, now) {
+  const tb = $("tree");
+  $("treeEmpty").classList.toggle("hidden", !!(a && a.workers.length));
+  if (!a) { tb.innerHTML = ""; $("appcard").innerHTML = ""; return; }
+  $("appcard").innerHTML = `<b>${esc(a.alias)}</b> on <b>${esc(a.host || a.ip)}</b> (${esc(a.ip)}) · pid ${a.pid} · vs-workers ${esc(a.version)} · ` +
+    (a.connected ? `<span style="color:var(--ok)">connected</span>` : `<span>disconnected, last seen ${fmtTime(a.last_seen_ms)}</span>`) +
+    ` · ${a.rows.toLocaleString()} log rows` + (a.dropped_events ? ` · <span class="errtxt">${a.dropped_events} debug events dropped by the client</span>` : "") +
+    (a.live_logging ? ` · logging to <b>${esc(a.live_logging)}</b>` : "");
+  const kids = {}; a.workers.forEach(w => { (kids[w.parent ?? 0] ||= []).push(w); });
+  const out = [];
+  const walk = (pid, prefix) => {
+    const list = kids[pid] || [];
+    list.forEach((w, i) => {
+      const last = i === list.length - 1;
+      const branch = pid === 0 ? "" : prefix + (last ? "└─ " : "├─ ");
+      const end = w.stopped_ms ?? now;
+      out.push(`<tr><td><span class="tree">${esc(branch)}</span><span class="wname" data-alias="${esc(w.alias)}" title="Show this Worker's messages">${esc(w.alias)}</span></td>` +
+        `<td><span class="state s-${w.state}">${w.state}</span></td><td class="num">${w.state === "Stopped" ? "" : w.queue_depth}</td>` +
+        `<td class="num">${w.handled.toLocaleString()}</td><td class="num ${w.errors ? "errtxt" : ""}">${w.errors}</td>` +
+        `<td>${esc(w.last_case)}</td><td class="num">${fmtDur(end - w.started_ms)}</td></tr>`);
+      walk(w.id, pid === 0 ? "" : prefix + (last ? "   " : "│  "));
+    });
+  };
+  walk(0, "");
+  tb.innerHTML = out.join("");
+  tb.querySelectorAll(".wname").forEach(el => el.onclick = () => { st.selWorker = el.dataset.alias; showPage("log"); });
+}
+
+// --- polling
+async function pollApps() {
+  try {
+    const r = await (await fetch("/api/apps")).json();
+    st.apps = r.apps;
+    const sel = $("app");
+    const keys = r.apps.map(a => a.key).join("|");
+    if (sel.dataset.keys !== keys) {
+      sel.dataset.keys = keys;
+      sel.innerHTML = r.apps.map(a => `<option value="${esc(a.key)}">${a.connected ? "● " : "○ "}${esc(a.key)}</option>`).join("");
+      if (!st.app || !r.apps.some(a => a.key === st.app)) {
+        const live = r.apps.find(a => a.connected) || r.apps[0];
+        if (live) selectApp(live.key);
+      }
+      sel.value = st.app;
+    }
+    const a = r.apps.find(x => x.key === st.app);
+    $("conn").innerHTML = a ? `<span class="dot ${a.connected ? "live" : ""}"></span>${esc(a.alias)} · ${a.connected ? "connected" : "disconnected"}` : `<span class="dot"></span>no application`;
+    $("live").classList.toggle("on", !!(a && a.live_logging));
+    $("live").title = a && a.live_logging ? "Logging to " + a.live_logging : "Write every new row to a CSV file on the Debug Server";
+    renderTree(a, r.now_ms);
+  } catch (e) { $("conn").innerHTML = `<span class="dot"></span><span class="errtxt">Debug Server unreachable</span>`; }
+}
+let logBusy = false;
+async function pollLog() {
+  if (!st.app || logBusy) return;
+  logBusy = true;
+  try {
+    const app = st.app;
+    const r = await (await fetch(`/api/log?app=${encodeURIComponent(app)}&since=${st.lastSeq}`)).json();
+    if (app !== st.app || !r.rows) return;
+    if (r.last_seq < st.lastSeq) { st.rows = []; st.errors = 0; } // cleared elsewhere
+    if (r.rows.length) {
+      st.rows.push(...r.rows);
+      st.errors += r.rows.filter(x => x.kind === "Error").length;
+      st.lastSeq = r.rows[r.rows.length - 1].seq;
+      if (st.rows.length > 200000) st.rows.splice(0, st.rows.length - 200000);
+      if ($("log").classList.contains("active")) renderLog(false);
+    } else { st.lastSeq = Math.max(st.lastSeq, r.last_seq); }
+    $("errBadge").textContent = st.errors; $("errBadge").classList.toggle("hidden", !st.errors);
+  } catch (e) {} finally { logBusy = false; }
+}
+buildCols();
+pollApps();
+setInterval(pollApps, 1000);
+setInterval(pollLog, 500);
+</script>
+</body>
+</html>

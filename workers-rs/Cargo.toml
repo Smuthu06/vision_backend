@@ -1,0 +1,14 @@
+[package]
+name = "vs-workers"
+version = "0.1.0"
+edition = "2021"
+description = "Workers-for-LabVIEW style message-handling-loop framework for Rust, with a Debug Client and Debug Server"
+license = "MIT"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "workers-debug-server"
+path = "src/bin/workers-debug-server.rs"
