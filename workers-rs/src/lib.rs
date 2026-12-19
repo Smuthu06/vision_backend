@@ -123,6 +123,8 @@ pub struct Message {
     pub priority: Priority,
     pub from_worker: String,
     pub from_case: String,
+    /// `{:?}` of the data, when a debugger is attached (empty otherwise).
+    pub data_preview: String,
     data: Option<Payload>,
 }
 
@@ -209,7 +211,8 @@ struct Shared {
 }
 
 impl Shared {
-    fn log(&self, kind: LogKind, env_like: (&str, &str, f64, u64, Priority), deq: (&str, &str), message: String, dur: Option<f64>, depth: Option<usize>) {
+    #[allow(clippy::too_many_arguments)]
+    fn log(&self, kind: LogKind, env_like: (&str, &str, f64, u64, Priority), deq: (&str, &str), message: String, data: &str, dur: Option<f64>, depth: Option<usize>) {
         if !self.debug.enabled() {
             return;
         }
@@ -224,6 +227,7 @@ impl Shared {
             deq_case: deq.1.into(),
             priority,
             message,
+            data: data.into(),
             duration_ms: dur,
             queue_depth: depth,
         }));
@@ -235,7 +239,7 @@ impl Shared {
                 s.stopped_ms = Some(epoch_ms());
             }
         });
-        self.debug.emit(DebugEvent::WorkerState { id, state, epoch_ms: epoch_ms() });
+        self.debug.emit(DebugEvent::WorkerState { id, state, epoch_ms: epoch_ms(), count_sec: rel_secs() });
     }
 }
 
@@ -337,6 +341,28 @@ pub struct WorkerHandle {
     id: u64,
     alias: Arc<str>,
     queue: Arc<MsgQueue>,
+    /// Record a `{:?}` preview of message data (only when a debugger is attached).
+    detail: bool,
+}
+
+/// Longest data preview kept per message.
+pub const DATA_PREVIEW_MAX: usize = 200;
+
+fn preview<T: fmt::Debug>(detail: bool, d: &T) -> String {
+    if !detail {
+        return String::new();
+    }
+    let s = format!("{d:?}");
+    if s == "()" {
+        return String::new();
+    }
+    if s.chars().count() > DATA_PREVIEW_MAX {
+        let mut t: String = s.chars().take(DATA_PREVIEW_MAX).collect();
+        t.push('…');
+        t
+    } else {
+        s
+    }
 }
 
 /// The target Worker has stopped; the message comes back.
@@ -371,16 +397,18 @@ impl WorkerHandle {
         self.queue.len()
     }
     /// Send from outside any Worker (logged with Enque Worker "External").
-    pub fn send<T: Any + Send>(&self, case: &str, data: T) -> Result<(), SendError> {
+    pub fn send<T: Any + Send + fmt::Debug>(&self, case: &str, data: T) -> Result<(), SendError> {
         self.send_prio(case, data, Priority::Normal)
     }
-    pub fn send_prio<T: Any + Send>(&self, case: &str, data: T, priority: Priority) -> Result<(), SendError> {
-        self.push(case, Box::new(data), priority, "External", "")
+    pub fn send_prio<T: Any + Send + fmt::Debug>(&self, case: &str, data: T, priority: Priority) -> Result<(), SendError> {
+        let pv = preview(self.detail, &data);
+        self.push(case, Box::new(data), pv, priority, "External", "")
     }
-    fn push(&self, case: &str, data: Payload, priority: Priority, from: &str, from_case: &str) -> Result<(), SendError> {
+    fn push(&self, case: &str, data: Payload, data_preview: String, priority: Priority, from: &str, from_case: &str) -> Result<(), SendError> {
         let env = Envelope {
             case: case.into(),
             data,
+            data_preview,
             priority,
             enq_worker: from.into(),
             enq_case: from_case.into(),
@@ -431,21 +459,22 @@ impl Ctx {
         self.exiting
     }
 
-    pub fn send<T: Any + Send>(&self, to: &WorkerHandle, case: &str, data: T) -> Result<(), SendError> {
+    pub fn send<T: Any + Send + fmt::Debug>(&self, to: &WorkerHandle, case: &str, data: T) -> Result<(), SendError> {
         self.send_prio(to, case, data, Priority::Normal)
     }
-    pub fn send_prio<T: Any + Send>(&self, to: &WorkerHandle, case: &str, data: T, p: Priority) -> Result<(), SendError> {
-        to.push(case, Box::new(data), p, self.me.alias(), &self.case)
+    pub fn send_prio<T: Any + Send + fmt::Debug>(&self, to: &WorkerHandle, case: &str, data: T, p: Priority) -> Result<(), SendError> {
+        let pv = preview(to.detail, &data);
+        to.push(case, Box::new(data), pv, p, self.me.alias(), &self.case)
     }
     /// Enqueue a case on this Worker's own queue.
-    pub fn enqueue<T: Any + Send>(&self, case: &str, data: T) {
+    pub fn enqueue<T: Any + Send + fmt::Debug>(&self, case: &str, data: T) {
         let _ = self.send(&self.me, case, data);
     }
-    pub fn enqueue_prio<T: Any + Send>(&self, case: &str, data: T, p: Priority) {
+    pub fn enqueue_prio<T: Any + Send + fmt::Debug>(&self, case: &str, data: T, p: Priority) {
         let _ = self.send_prio(&self.me, case, data, p);
     }
     /// Send to the caller. Errors with "no caller" on the Head Worker.
-    pub fn send_to_caller<T: Any + Send>(&self, case: &str, data: T) -> Result<(), WorkerError> {
+    pub fn send_to_caller<T: Any + Send + fmt::Debug>(&self, case: &str, data: T) -> Result<(), WorkerError> {
         match &self.caller {
             Some(c) => Ok(self.send(c, case, data)?),
             None => Err(WorkerError::with_code(5005, format!("\"{}\" has no caller", self.alias()))),
@@ -464,7 +493,7 @@ impl Ctx {
                         thread::sleep(next - now);
                     }
                     next += period;
-                    if h.push(&case, Box::new(()), Priority::Normal, &from, "Pump").is_err() {
+                    if h.push(&case, Box::new(()), String::new(), Priority::Normal, &from, "Pump").is_err() {
                         return;
                     }
                 }
@@ -472,11 +501,12 @@ impl Ctx {
             .expect("spawn pump");
     }
     /// Send `case` to this Worker once, after `delay`.
-    pub fn enqueue_after<T: Any + Send>(&self, delay: Duration, case: &str, data: T) {
+    pub fn enqueue_after<T: Any + Send + fmt::Debug>(&self, delay: Duration, case: &str, data: T) {
         let (h, case, from, fc) = (self.me.clone(), case.to_string(), self.alias().to_string(), self.case.clone());
         thread::spawn(move || {
             thread::sleep(delay);
-            let _ = h.push(&case, Box::new(data), Priority::Normal, &from, &fc);
+            let pv = preview(h.detail, &data);
+            let _ = h.push(&case, Box::new(data), pv, Priority::Normal, &from, &fc);
         });
     }
     /// Launch a sub-worker. It stops before this Worker's Exit case runs.
@@ -498,6 +528,7 @@ impl Ctx {
             (me, &self.case, rel_secs(), epoch_ms(), Priority::Normal),
             (me, &self.case),
             text.into(),
+            "",
             None,
             None,
         );
@@ -517,7 +548,7 @@ fn spawn_worker<W: Worker>(
     let id = shared.next_id.fetch_add(1, Ordering::Relaxed);
     let alias: Arc<str> = worker.alias().into();
     let queue = Arc::new(MsgQueue::new());
-    let handle = WorkerHandle { id, alias: alias.clone(), queue: queue.clone() };
+    let handle = WorkerHandle { id, alias: alias.clone(), queue: queue.clone(), detail: shared.debug.enabled() };
     let parent = caller.as_ref().map(|c| c.id);
     let now = epoch_ms();
     shared.registry.entries.lock().unwrap().insert(
@@ -538,7 +569,7 @@ fn spawn_worker<W: Worker>(
             queue.clone(),
         ),
     );
-    shared.debug.emit(DebugEvent::WorkerStarted { id, parent, alias: alias.to_string(), epoch_ms: now });
+    shared.debug.emit(DebugEvent::WorkerStarted { id, parent, alias: alias.to_string(), epoch_ms: now, count_sec: rel_secs() });
 
     let (lw, lc, t, e) = (launched_by.0.to_string(), launched_by.1.to_string(), rel_secs(), now);
     let h2 = handle.clone();
@@ -565,6 +596,7 @@ fn run_mhl<W: Worker>(w: &mut W, ctx: &mut Ctx, launched: (String, String, f64, 
         (&launched.0, &launched.1, launched.2, launched.3, Priority::Urgent),
         (&alias, "Initialize"),
         String::new(),
+        "",
         Some(start.elapsed().as_secs_f64() * 1e3),
         Some(ctx.me.queue.len()),
     );
@@ -591,6 +623,7 @@ fn run_mhl<W: Worker>(w: &mut W, ctx: &mut Ctx, launched: (String, String, f64, 
                 priority: env.priority,
                 from_worker: env.enq_worker.clone(),
                 from_case: env.enq_case.clone(),
+                data_preview: env.data_preview.clone(),
                 data: Some(env.data),
             };
             w.handle(ctx, msg)
@@ -601,6 +634,7 @@ fn run_mhl<W: Worker>(w: &mut W, ctx: &mut Ctx, launched: (String, String, f64, 
             (&env.enq_worker, &env.enq_case, env.count_sec, env.epoch_ms, env.priority),
             (&alias, &env.case),
             String::new(),
+            &env.data_preview,
             Some(dur),
             Some(depth),
         );
@@ -617,7 +651,7 @@ fn run_mhl<W: Worker>(w: &mut W, ctx: &mut Ctx, launched: (String, String, f64, 
     shared.set_state(id, WorkerState::Exiting);
     ctx.case = EXIT.into();
     for c in &ctx.children {
-        let _ = c.handle.push(EXIT, Box::new(()), Priority::Urgent, &alias, EXIT);
+        let _ = c.handle.push(EXIT, Box::new(()), String::new(), Priority::Urgent, &alias, EXIT);
     }
     for c in ctx.children.drain(..) {
         let _ = c.join.join();
@@ -639,6 +673,7 @@ fn error_handler<W: Worker>(w: &mut W, ctx: &mut Ctx, e: WorkerError) {
         (&alias, &ctx.case, rel_secs(), epoch_ms(), Priority::High),
         (&alias, &ctx.case),
         e.to_string(),
+        "",
         None,
         None,
     );
@@ -648,7 +683,8 @@ fn error_handler<W: Worker>(w: &mut W, ctx: &mut Ctx, e: WorkerError) {
         OnError::Exit => ctx.exiting = true,
         OnError::PassToCaller => match ctx.caller.clone() {
             Some(c) => {
-                let _ = c.push(ERROR_FROM_SUB_WORKER, Box::new(e), Priority::Urgent, &alias, &ctx.case);
+                let pv = preview(c.detail, &e.to_string());
+                let _ = c.push(ERROR_FROM_SUB_WORKER, Box::new(e), pv, Priority::Urgent, &alias, &ctx.case);
             }
             None => ctx.exiting = true,
         },

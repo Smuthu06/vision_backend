@@ -22,11 +22,41 @@ your app ── Debug Client (TCP 5401, JSON lines) ──▶ workers-debug-serv
 | Debug Client Loader.vi in the Launcher | `App::new("Vision Studio").with_debug_server("host:5401")` |
 | Debug Server (separate exe, TCP server) | `workers-debug-server` (separate binary, TCP server) |
 | Application Manager: Worker tree + status | **Application Manager** tab: tree, state, queue depth, handled, errors, last case, running time |
-| Message Log columns | Time/Date, Enque Worker, Enque Case, Deque Worker, Deque Case, Priority, Message, **Count (sec)**, plus Dur (ms) and Queue |
+| Message Log columns | Time/Date, Enque Worker, Enque Case, Deque Worker, Deque Case, Priority, Message, **Count (sec)**, plus Data, Dur (ms) and Queue |
 | Error Handler.vi → red rows | every `Err` from a case gives a red **Error** row |
 | Send Debugger Message.vi | `ctx.debug("text")` gives a blue **User** row |
 | One log per Head Worker alias + IP | Same: an app is keyed `alias@ip`, and restarts keep adding to the same log |
 | Live Logging to a delimited file | **Live Logging** button: CSV on the server; **Export CSV** downloads the whole log |
+
+### Message Flow tab: sequence diagram ⇄ state transitions
+
+The tab has a switch at the top for two views.
+
+**Sequence diagram.** Each actor is a lifeline: Launcher, External and every Worker, in tree order.
+- **Arrows:** every message is an arrow from the Enque Worker to the Deque Worker. The label is the case. Below it are
+  `‹ sending case · data · case run time`. The colour shows the priority (Normal, High, Urgent, Low), and Exit arrows are dashed.
+- **Self and pump messages:** messages a Worker sends to itself are loops. Pump ticks (⟳) are hidden unless you tick **Pump ticks**.
+- **Errors and debug messages:** errors are red ✕ markers on the Worker's lifeline, and `ctx.debug` messages are blue notes.
+- **State changes:** lifecycle changes appear as pills on the lifeline (`launched → Initializing`,
+  `Running → Exiting`, …), and a lifeline ends with ✕ when its Worker stops.
+- **Order:** rows are drawn in send order (Count (sec)) within each run.
+- **Controls:** **Collapse repeats** merges identical consecutive messages (×N, average run time). Hovering an arrow shows
+  every detail: from/to worker and case, priority, data, run time, queue depth, time. Clicking an actor header
+  shows only that Worker's messages. **Follow** keeps the newest step in view.
+
+**State transitions.** Pick a Worker to see:
+1. **Lifecycle state machine:** launch → Initializing → Running → Exiting → Stopped, with the number of times each
+   transition happened and the current state highlighted. Initializing → Exiting is drawn when a Worker exits from its Initialize case.
+2. **Lifecycle timeline:** a swimlane of every Worker in the current run, coloured by state over time.
+3. **Case transitions:** the MHL's own state machine, meaning which case ran after which. Each case node shows its
+   count, average run time and an error badge. Edges carry counts. A table lists From → To, count, share of the From case's
+   transitions and when it was last seen.
+
+The Application Manager rows have **flow** and **states** buttons that open these views for that Worker.
+
+**Message data.** When a debugger is attached, `send`/`enqueue` record a `{:?}` preview of the data, up to 200
+characters, for the Data column and the diagram. That is why message data must implement `Debug`. With no debugger
+attached nothing is formatted.
 
 Other UI features: a text filter, Messages/Errors/User toggles, a column picker, Auto-scroll and Pause.
 Clicking a Worker in the Application Manager opens the Message Log filtered to that Worker.
@@ -91,6 +121,8 @@ The head (caller) launches it from its `initialize` with `ctx.launch(I2cWorker {
 ## Wire format (for other clients)
 
 Each line is one JSON event. `type` is one of `hello`, `worker_started`, `worker_state`, `log` and `status`.
+`worker_started` and `worker_state` carry `count_sec`, and `log` rows carry an optional `data` preview.
+The server also serves `GET /api/transitions?app=` (the lifecycle history).
 For example:
 
 ```json

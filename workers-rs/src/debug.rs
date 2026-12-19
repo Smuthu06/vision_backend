@@ -87,6 +87,9 @@ pub struct LogRecord {
     pub priority: Priority,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
+    /// `{:?}` preview of the message data (empty for `()`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub data: String,
     /// Time spent in the dequeuing case (ordinary messages only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<f64>,
@@ -115,8 +118,21 @@ pub struct WorkerStatus {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DebugEvent {
     Hello { app: String, host: String, pid: u32, version: String, epoch_ms: u64 },
-    WorkerStarted { id: u64, parent: Option<u64>, alias: String, epoch_ms: u64 },
-    WorkerState { id: u64, state: WorkerState, epoch_ms: u64 },
+    WorkerStarted {
+        id: u64,
+        parent: Option<u64>,
+        alias: String,
+        epoch_ms: u64,
+        #[serde(default)]
+        count_sec: f64,
+    },
+    WorkerState {
+        id: u64,
+        state: WorkerState,
+        epoch_ms: u64,
+        #[serde(default)]
+        count_sec: f64,
+    },
     Log(LogRecord),
     Status { workers: Vec<WorkerStatus>, dropped_events: u64, epoch_ms: u64 },
 }

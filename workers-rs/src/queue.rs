@@ -13,6 +13,8 @@ pub type Payload = Box<dyn Any + Send>;
 pub struct Envelope {
     pub case: String,
     pub data: Payload,
+    /// `{:?}` of the data (empty when no debugger is attached or the data is `()`).
+    pub data_preview: String,
     pub priority: Priority,
     pub enq_worker: String,
     pub enq_case: String,
@@ -26,6 +28,7 @@ impl std::fmt::Debug for Envelope {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Envelope")
             .field("case", &self.case)
+            .field("data", &self.data_preview)
             .field("priority", &self.priority)
             .field("enq_worker", &self.enq_worker)
             .field("enq_case", &self.enq_case)
@@ -59,6 +62,7 @@ impl MsgQueue {
     }
 
     /// Enqueue. Fails (and hands the envelope back) once the owning Worker has stopped.
+    #[allow(clippy::result_large_err)]
     pub fn push(&self, env: Envelope) -> Result<(), Envelope> {
         let mut g = self.inner.lock().unwrap();
         if g.closed {
@@ -120,6 +124,7 @@ mod tests {
         Envelope {
             case: case.into(),
             data: Box::new(()),
+            data_preview: String::new(),
             priority: p,
             enq_worker: "t".into(),
             enq_case: "t".into(),

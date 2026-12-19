@@ -67,9 +67,27 @@ fn die(msg: &str) -> ! {
 #[derive(Serialize, Clone)]
 struct Row {
     seq: u64,
+    /// Process that sent it (Count (sec) restarts with every process).
+    pid: u32,
     #[serde(flatten)]
     rec: LogRecord,
 }
+
+/// One Worker lifecycle state change, for the State Transitions view.
+#[derive(Serialize, Clone)]
+struct Transition {
+    /// Last Message Log seq when the change arrived (places it in the message flow).
+    after_seq: u64,
+    pid: u32,
+    id: u64,
+    alias: String,
+    from: Option<WorkerState>,
+    to: WorkerState,
+    epoch_ms: u64,
+    count_sec: f64,
+}
+
+const MAX_TRANSITIONS: usize = 20_000;
 
 struct AppState {
     key: String,
@@ -87,6 +105,7 @@ struct AppState {
     next_seq: u64,
     errors: u64,
     live: Option<(PathBuf, BufWriter<File>)>,
+    transitions: VecDeque<Transition>,
 }
 
 impl AppState {
@@ -108,6 +127,14 @@ impl AppState {
             next_seq: 1,
             errors: 0,
             live: None,
+            transitions: VecDeque::new(),
+        }
+    }
+
+    fn push_transition(&mut self, id: u64, alias: String, from: Option<WorkerState>, to: WorkerState, epoch_ms: u64, count_sec: f64) {
+        self.transitions.push_back(Transition { after_seq: self.next_seq - 1, pid: self.pid, id, alias, from, to, epoch_ms, count_sec });
+        while self.transitions.len() > MAX_TRANSITIONS {
+            self.transitions.pop_front();
         }
     }
 
@@ -115,7 +142,7 @@ impl AppState {
         if rec.kind == LogKind::Error {
             self.errors += 1;
         }
-        let row = Row { seq: self.next_seq, rec };
+        let row = Row { seq: self.next_seq, pid: self.pid, rec };
         self.next_seq += 1;
         if print {
             let r = &row.rec;
@@ -148,7 +175,7 @@ impl AppState {
     }
 }
 
-const CSV_HEADER: &str = "Seq,Type,Time/Date (UTC),Enque Worker,Enque Case,Deque Worker,Deque Case,Priority,Message,Dur (ms),Queue,Count (sec)";
+const CSV_HEADER: &str = "Seq,Type,Time/Date (UTC),Enque Worker,Enque Case,Deque Worker,Deque Case,Priority,Message,Data,Dur (ms),Queue,Count (sec)";
 
 fn csv_field(s: &str) -> String {
     if s.contains([',', '"', '\n', '\r']) {
@@ -170,6 +197,7 @@ fn csv_line(r: &Row) -> String {
         csv_field(&x.deq_case),
         format!("{:?}", x.priority),
         csv_field(&x.message),
+        csv_field(&x.data),
         x.duration_ms.map(|d| format!("{d:.3}")).unwrap_or_default(),
         x.queue_depth.map(|d| d.to_string()).unwrap_or_default(),
         format!("{:.6}", x.count_sec),
@@ -248,7 +276,8 @@ fn client(srv: &Server, stream: TcpStream) {
         st.last_seen_ms = epoch_ms();
         match ev {
             DebugEvent::Hello { .. } => {}
-            DebugEvent::WorkerStarted { id, parent, alias, epoch_ms } => {
+            DebugEvent::WorkerStarted { id, parent, alias, epoch_ms, count_sec } => {
+                st.push_transition(id, alias.clone(), None, WorkerState::Initializing, epoch_ms, count_sec);
                 st.workers.insert(
                     id,
                     WorkerStatus {
@@ -265,7 +294,10 @@ fn client(srv: &Server, stream: TcpStream) {
                     },
                 );
             }
-            DebugEvent::WorkerState { id, state, epoch_ms } => {
+            DebugEvent::WorkerState { id, state, epoch_ms, count_sec } => {
+                if let Some((alias, from)) = st.workers.get(&id).map(|w| (w.alias.clone(), w.state)) {
+                    st.push_transition(id, alias, Some(from), state, epoch_ms, count_sec);
+                }
                 if let Some(w) = st.workers.get_mut(&id) {
                     w.state = state;
                     if state == WorkerState::Stopped {
@@ -276,7 +308,16 @@ fn client(srv: &Server, stream: TcpStream) {
             }
             DebugEvent::Status { workers, dropped_events, .. } => {
                 st.dropped_events = dropped_events;
-                for w in workers {
+                for mut w in workers {
+                    // State comes from the ordered WorkerState events; a snapshot can run ahead
+                    // of them, so it only fills in Workers this server has not seen yet.
+                    if let Some(old) = st.workers.get(&w.id) {
+                        w.state = old.state;
+                        w.stopped_ms = old.stopped_ms;
+                        if w.state == WorkerState::Stopped {
+                            w.queue_depth = 0;
+                        }
+                    }
                     st.workers.insert(w.id, w);
                 }
             }
@@ -383,6 +424,13 @@ fn serve_http(srv: &Server, mut s: TcpStream) -> std::io::Result<()> {
             let rows: Vec<&Row> = a.log.iter().skip(start).take(limit).collect();
             let first = a.log.front().map(|r| r.seq).unwrap_or(a.next_seq);
             json_ok(s, json!({ "rows": rows, "first_seq": first, "last_seq": a.next_seq - 1 }))
+        }
+        ("GET", "/api/transitions") => {
+            let apps = srv.apps.lock().unwrap();
+            let Some(a) = apps.get(&app_key) else {
+                return respond(s, "404 Not Found", "application/json", br#"{"error":"unknown app"}"#);
+            };
+            json_ok(s, json!({ "pid": a.pid, "transitions": a.transitions.iter().collect::<Vec<_>>() }))
         }
         ("GET", "/api/log.csv") => {
             let apps = srv.apps.lock().unwrap();

@@ -110,7 +110,7 @@ impl Worker for I2cWorker {
                     return Err(WorkerError::with_code(7002, "I2C bus stuck: SDA held low"));
                 }
                 self.temp += ((self.reads * 7919) % 11) as f64 / 10.0 - 0.45;
-                ctx.send_to_caller("Temperature", self.temp)?;
+                ctx.send_to_caller("Temperature", (self.temp * 10.0).round() / 10.0)?;
                 Ok(())
             }
             "Write Register" => {

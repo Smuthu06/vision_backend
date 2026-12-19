@@ -179,3 +179,42 @@ fn send_to_stopped_worker_fails() {
     let e = h.send("Tick", ()).unwrap_err();
     assert!(e.to_string().contains("has stopped"));
 }
+
+struct Echo;
+impl Worker for Echo {
+    fn alias(&self) -> String {
+        "Echo".into()
+    }
+    fn initialize(&mut self, ctx: &mut Ctx) -> WResult {
+        ctx.enqueue("Set Register", (0x90u8, "gain"));
+        Ok(())
+    }
+    fn handle(&mut self, ctx: &mut Ctx, mut msg: Message) -> WResult {
+        assert_eq!(msg.data_preview, "(144, \"gain\")");
+        let (_a, _b): (u8, &str) = msg.data()?;
+        ctx.start_exiting();
+        Ok(())
+    }
+}
+
+#[test]
+fn message_data_preview_and_state_events_are_logged() {
+    let app = App::new("data").with_memory_log();
+    app.launch(Echo).wait();
+    let rows = logs(&app);
+    let r = rows.iter().find(|r| r.deq_case == "Set Register").unwrap();
+    assert_eq!(r.data, "(144, \"gain\")");
+    assert_eq!(r.enq_case, "Initialize");
+    let states: Vec<WorkerState> = app
+        .events()
+        .into_iter()
+        .filter_map(|e| match e {
+            DebugEvent::WorkerState { state, count_sec, .. } => {
+                assert!(count_sec > 0.0);
+                Some(state)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(states, [WorkerState::Running, WorkerState::Exiting, WorkerState::Stopped]);
+}
