@@ -1,0 +1,27 @@
+[package]
+name = "ractor-debug"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Workers-style debugging for ractor actors: live actor tree, message log, UML sequence diagram and state transitions"
+license = "MIT"
+publish = false
+
+[features]
+# Turn on when anything in your build enables ractor's own `async-trait` feature.
+async-trait = ["ractor/async-trait"]
+
+[dependencies]
+ractor = { version = "0.16.6", features = ["message_span_propogation"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["registry", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+[[bin]]
+name = "ractor-debug-server"
+path = "src/bin/ractor-debug-server.rs"
