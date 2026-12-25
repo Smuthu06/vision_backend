@@ -271,7 +271,7 @@ fn client(srv: &Server, stream: TcpStream) {
         st.last_seen_ms = epoch_ms();
         match ev {
             DebugEvent::Hello { .. } => {}
-            DebugEvent::ActorStarted { id, parent, alias, epoch_ms, count_sec } => {
+            DebugEvent::ActorStarted { id, parent, alias, actor_type, epoch_ms, count_sec } => {
                 st.push_transition(id, alias.clone(), None, ActorState::Starting, epoch_ms, count_sec);
                 st.actors.insert(
                     id,
@@ -279,6 +279,7 @@ fn client(srv: &Server, stream: TcpStream) {
                         id,
                         parent,
                         alias,
+                        actor_type,
                         state: ActorState::Starting,
                         handled: 0,
                         errors: 0,

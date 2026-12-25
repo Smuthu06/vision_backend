@@ -97,6 +97,7 @@
 </header>
 <nav>
   <button data-page="mgr" class="active">Application Manager</button>
+  <button data-page="hier">Hierarchy</button>
   <button data-page="log">Message Log<span id="errBadge" class="badge hidden">0</span></button>
   <button data-page="flow">Message Flow</button>
 </nav>
@@ -110,6 +111,17 @@
       </table>
       <div id="treeEmpty" class="empty">Waiting for an app to connect.<br>In the app: <code>ractor_debug::init("My app", "127.0.0.1:5401")</code>, and spawn actors with <code>spawn_traced</code>.</div>
     </div>
+  </section>
+
+  <section id="hier" class="page">
+    <div class="bar">
+      <label><input type="checkbox" id="hMsgs" checked>Messages</label>
+      <label><input type="checkbox" id="hEnded" checked>Ended actors</label>
+      <label><input type="checkbox" id="hFit" checked>Fit to window</label>
+      <span class="legend"><span>◆ supervises (number = running now)</span><span><i style="background:#4cd18b"></i>Running</span><span><i style="background:#ff6b6b"></i>Failed</span><span><i style="background:#8793a1"></i>Stopped</span><span><i style="background:#e08be0"></i>Killed</span></span>
+      <span class="info" id="hInfo"></span>
+    </div>
+    <div class="scroll" id="hScroll" style="text-align:center"><svg id="hSvg" xmlns="http://www.w3.org/2000/svg"></svg><div id="hEmpty" class="empty hidden">No actors yet.</div></div>
   </section>
 
   <section id="log" class="page">
@@ -186,6 +198,7 @@ function showPage(p) {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("active", x.dataset.page === p));
   document.querySelectorAll(".page").forEach(x => x.classList.toggle("active", x.id === p));
   if (p === "log") renderLog(true);
+  if (p === "hier") renderHierarchy();
   if (p === "flow") { pollTransitions().then(renderFlow); }
 }
 
@@ -321,7 +334,7 @@ async function pollApps() {
     const r = await (await fetch("/api/apps")).json();
     st.apps = r.apps;
     const sel = $("app");
-    const keys = r.apps.map(a => a.key).join("|");
+    const keys = r.apps.map(a => a.key + a.connected).join("|");
     if (sel.dataset.keys !== keys) {
       sel.dataset.keys = keys;
       sel.innerHTML = r.apps.map(a => `<option value="${esc(a.key)}">${a.connected ? "● " : "○ "}${esc(a.key)}</option>`).join("");
@@ -336,6 +349,7 @@ async function pollApps() {
     $("live").classList.toggle("on", !!(a && a.live_logging));
     $("live").title = a && a.live_logging ? "Logging to " + a.live_logging : "Write every new row to a CSV file on the Debug Server";
     renderTree(a, r.now_ms);
+    renderHierarchy();
   } catch (e) { $("conn").innerHTML = `<span class="dot"></span><span class="errtxt">Debug Server unreachable</span>`; }
 }
 let logBusy = false;
@@ -780,6 +794,140 @@ function caseGraph(W) {
     `<tr><td>${esc(e.a)}</td><td>→</td><td>${esc(e.b)}</td><td class="num">${e.n.toLocaleString()}</td><td class="num">${Math.round(100 * e.n / fromTotals[e.a])}%</td><td>${fmtTime(e.last)}</td></tr>`).join("");
   const table = `<table><thead><tr><th>From case</th><th></th><th>To case</th><th class="num">Count</th><th class="num">Share of From</th><th>Last seen</th></tr></thead><tbody>${rowsT}</tbody></table>`;
   return { svg: o.join(""), table, n: msgs.length, nodes: nodes.size, edges: edges.size };
+}
+
+// =============================================================================================
+// Hierarchy: UML class-style diagram of the supervision tree
+["hMsgs", "hEnded", "hFit"].forEach(id => $(id).addEventListener("change", () => renderHierarchy()));
+
+// One box per actor name under the same parent, so restarts share a box. Unnamed actors
+// ("Type#12") of one type share a box too.
+function hierarchy(actors) {
+  const boxes = new Map(), boxOf = new Map(), kids = byParent(actors), roots = [];
+  const walk = (list, parent) => (list || []).forEach(a => {
+    const unnamed = a.actor_type && a.alias === `${a.actor_type}#${a.id}`;
+    const name = unnamed ? a.actor_type : a.alias, key = (parent ? parent.key : "") + "\u0001" + name + (unnamed ? "\u0001#" : "");
+    let b = boxes.get(key);
+    if (!b) {
+      b = { key, name, unnamed, type: a.actor_type, inst: [], kids: [], ops: new Map() };
+      boxes.set(key, b); (parent ? parent.kids : roots).push(b);
+    }
+    b.inst.push(a); boxOf.set(a.alias, b);
+    walk(kids[a.id], b);
+  });
+  walk(kids.root, null);
+  return { roots, boxOf };
+}
+// Argument names of a struct-like message: "{ slave: 144, reg: 46 }" -> "slave, reg"
+function argNames(data) {
+  if (!data) return "";
+  if (!data.startsWith("{")) return "…";
+  return [...data.matchAll(/(?:^\{ |, )([a-z_]\w*): /g)].map(m => m[1]).join(", ");
+}
+
+function renderHierarchy() {
+  if (!$("hier").classList.contains("active")) return;
+  TIPS.length = 0;
+  const app = curApp(), svg = $("hSvg"), now = Date.now();
+  let { roots, boxOf } = hierarchy(app?.actors || []);
+  st.rows.forEach(r => {
+    const b = boxOf.get(r.deq_actor);
+    if (!b || r.pid !== app.pid || (r.kind === "Message" && r.via !== "Cast" && r.via !== "Call")) return;
+    if (r.kind === "Message") {
+      const o = b.ops.get(r.deq_case) || { n: 0, dur: 0, err: 0, args: "", call: false };
+      o.n++; o.dur += r.duration_ms || 0; o.call ||= r.via === "Call"; o.args ||= argNames(r.data);
+      b.ops.set(r.deq_case, o);
+    } else if (r.kind === "Error" && b.ops.has(r.deq_case)) b.ops.get(r.deq_case).err++;
+  });
+  const live = b => b.inst.filter(a => !isFinal(a.state));
+  if (!$("hEnded").checked) {
+    const keep = l => l.filter(b => { b.kids = keep(b.kids); return live(b).length || b.kids.length; });
+    roots = keep(roots);
+  }
+  $("hEmpty").classList.toggle("hidden", roots.length > 0);
+  if (!roots.length) { svg.innerHTML = ""; svg.setAttribute("width", 0); svg.setAttribute("height", 0); $("hInfo").textContent = ""; return; }
+
+  // --- contents and size of each box
+  const LH = 16, GX = 28, GY = 64, CH = 6.7;
+  const all = [], levels = [];
+  const measure = (b, d) => {
+    all.push(b); b.d = d;
+    const l = live(b), cur = l[l.length - 1] || b.inst[b.inst.length - 1];
+    b.cur = cur; b.state = cur.state; b.col = STATE_COL[cur.state];
+    const sum = k => b.inst.reduce((n, a) => n + a[k], 0), fails = b.inst.filter(a => a.state === "Failed").length;
+    b.attrs = [["state", cur.state, b.col], ["handled", sum("handled").toLocaleString()], ["errors", sum("errors"), sum("errors") ? "#ff6b6b" : null]];
+    if (b.inst.length > 1) b.attrs.push(b.unnamed ? ["instances", `${b.inst.length} (${l.length} running)`] : ["starts", `${b.inst.length}${fails ? ` (${fails} failed)` : ""}`, fails ? "#f2a33a" : null]);
+    b.attrs.push(cur.busy_ms != null ? ["busy", `${cur.last_case} ${fmtMs(cur.busy_ms)}`, cur.busy_ms > 1000 ? "#f2c14e" : null] : ["last", cur.last_case || "—"]);
+    b.attrs.push([isFinal(cur.state) ? "ran for" : "up", fmtDur((cur.stopped_ms ?? now) - cur.started_ms)]);
+    const ops = $("hMsgs").checked ? [...b.ops].sort((x, y) => y[1].n - x[1].n) : [];
+    b.opl = ops.slice(0, 10).map(([c, o]) => ({ c, o, s: `+ ${c}(${trunc(o.args, 26)})${o.call ? ": reply" : ""}`, n: `×${o.n.toLocaleString()}` }));
+    if (ops.length > 10) b.opl.push({ s: `… ${ops.length - 10} more`, n: "" });
+    b.title = trunc(b.name, 30);
+    b.w = Math.max(190, b.title.length * 8.2 + 24, ...b.attrs.map(([k, v]) => (k.length + String(v).length + 4) * CH + 20), ...b.opl.map(x => (x.s.length + x.n.length + 2) * CH + 20));
+    b.h = 44 + b.attrs.length * LH + 12 + ($("hMsgs").checked ? Math.max(1, b.opl.length) * LH + 12 : 0);
+    levels[d] = Math.max(levels[d] || 0, b.h);
+    b.kids.forEach(k => measure(k, d + 1));
+    b.kw = b.kids.reduce((n, k) => n + k.sw, 0) + GX * Math.max(0, b.kids.length - 1);
+    b.sw = Math.max(b.w, b.kw);
+  };
+  roots.forEach(b => measure(b, 0));
+  const top = []; levels.reduce((y, h, i) => (top[i] = y, y + h + GY), 24);
+  const place = (b, x) => {
+    b.y = top[b.d];
+    let kx = x + (b.sw - b.kw) / 2;
+    b.kids.forEach(k => { place(k, kx); kx += k.sw + GX; });
+    b.x = b.kids.length ? (b.kids[0].x + b.kids[0].w / 2 + b.kids[b.kids.length - 1].x + b.kids[b.kids.length - 1].w / 2) / 2 - b.w / 2 : x + (b.sw - b.w) / 2;
+    const near = b.kids.find(k => Math.abs(k.x + k.w / 2 - b.x - b.w / 2) < 16);
+    if (near) b.x = near.x + near.w / 2 - b.w / 2; // no small kinks in the line
+    b.x = Math.min(Math.max(b.x, x), x + b.sw - b.w);
+  };
+  let x = 24; roots.forEach(b => { place(b, x); x += b.sw + GX * 2; });
+  const W = x - GX * 2 + 24, H = top[top.length - 1] + levels[levels.length - 1] + 24;
+
+  // --- draw
+  const o = [];
+  all.forEach(b => b.kids.length && (() => {
+    const px = b.x + b.w / 2, py = b.y + b.h, bus = top[b.d + 1] - GY / 2 + 6;
+    b.kids.forEach(k => {
+      const kx = k.x + k.w / 2;
+      o.push(`<path d="M${px},${py + 18} V${bus} H${kx} V${k.y}" fill="none" stroke="#8793a1" stroke-width="1.5"/>`);
+      const n = live(k).length;
+      o.push(`<text x="${kx + 6}" y="${k.y - 6}" font-size="11" fill="#8793a1">${n}</text>`);
+    });
+    o.push(`<path data-tip="${addTip(`<b>${esc(b.name)}</b> supervises ${b.kids.map(k => esc(k.name)).join(", ")}\nThe filled diamond is UML composition: when\nthe parent ends, ractor ends its children.`)}" d="M${px},${py} l7,9 l-7,9 l-7,-9 z" fill="#8793a1"/>`);
+  })());
+  all.forEach(b => {
+    const { x, y, w, h, col } = b, ended = !live(b).length, tx = x + 10, rx = x + w - 10;
+    let ty = y + 44;
+    o.push(`<g opacity="${ended ? 0.82 : 1}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="3" fill="#161b21" stroke="${col}" stroke-width="1.6"${ended ? ' stroke-dasharray="5 3"' : ""}/>` +
+      `<rect x="${x}" y="${y}" width="${w}" height="44" rx="3" fill="${col}" fill-opacity=".14"/>` +
+      `<text x="${x + w / 2}" y="${y + 17}" font-size="11" text-anchor="middle" fill="#8793a1">«${esc(trunc(b.type || "actor", 28))}»</text>` +
+      `<text x="${x + w / 2}" y="${y + 35}" font-size="13.5" text-anchor="middle" font-weight="700" fill="#fff">${esc(b.title)}</text>` +
+      `<line x1="${x}" y1="${ty}" x2="${x + w}" y2="${ty}" stroke="${col}" stroke-opacity=".6"/>`);
+    b.attrs.forEach(([k, v, c]) => { ty += LH; o.push(`<text x="${tx}" y="${ty}" font-size="11" fill="#8793a1">${k}: <tspan fill="${c || "#d8dee6"}">${esc(v)}</tspan></text>`); });
+    ty += 12;
+    if ($("hMsgs").checked) {
+      o.push(`<line x1="${x}" y1="${ty}" x2="${x + w}" y2="${ty}" stroke="${col}" stroke-opacity=".6"/>`);
+      if (!b.opl.length) o.push(`<text x="${tx}" y="${ty + LH}" font-size="11" fill="#56606b">no messages yet</text>`);
+      b.opl.forEach(p => {
+        ty += LH;
+        const tip = p.o ? ` data-tip="${addTip(`<b>${esc(p.c)}</b>  ${p.o.call ? "call" : "cast"}\nhandled  ${p.o.n.toLocaleString()} time(s), avg ${fmtMs(p.o.dur / p.o.n)}\nerrors   ${p.o.err}`)}"` : "";
+        o.push(`<g${tip}><rect x="${x + 2}" y="${ty - 12}" width="${w - 4}" height="${LH}" fill="transparent"/><text x="${tx}" y="${ty}" font-size="11" fill="${p.o?.err ? "#ff9b9b" : "#cfe3ff"}">${esc(p.s)}</text><text x="${rx}" y="${ty}" font-size="11" text-anchor="end" fill="#8793a1">${p.n}</text></g>`);
+      });
+    }
+    o.push(`<rect data-go="${esc(b.cur.alias)}" x="${x}" y="${y}" width="${w}" height="44" fill="transparent" style="cursor:pointer" data-tip="${addTip(`<b>${esc(b.name)}</b>\nClick: this actor's message flow\nShift+click: its state transitions`)}"/></g>`);
+  });
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const scale = $("hFit").checked ? Math.min(1, ($("hScroll").clientWidth - 4) / W, ($("hScroll").clientHeight - 6) / H) : 1;
+  svg.setAttribute("width", W * scale); svg.setAttribute("height", H * scale);
+  svg.innerHTML = o.join("");
+  bindTips(svg);
+  svg.onclick = e => {
+    const g = e.target.closest("[data-go]"); if (!g) return;
+    if (e.shiftKey) { flow.stActor = g.dataset.go; setView("state"); } else { flow.focus = g.dataset.go; setView("seq"); }
+    tip.style.display = "none"; showPage("flow");
+  };
+  $("hInfo").textContent = `${all.length} actor(s), ${levels.length} level(s)`;
 }
 
 buildCols();

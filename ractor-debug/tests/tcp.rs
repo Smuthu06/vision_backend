@@ -36,10 +36,13 @@ async fn events_reach_a_server_that_starts_late() {
     let reader = std::thread::spawn(move || {
         let (s, _) = l.accept().unwrap();
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut evs: Vec<DebugEvent> = vec![];
+        let (mut evs, mut stopped): (Vec<DebugEvent>, bool) = (vec![], false);
         for line in BufReader::new(s).lines() {
             evs.push(serde_json::from_str(&line.unwrap()).unwrap());
             if matches!(evs.last(), Some(DebugEvent::ActorState { state: ActorState::Stopped, .. })) {
+                stopped = true;
+            }
+            if stopped && matches!(evs.last(), Some(DebugEvent::Status { .. })) {
                 break;
             }
         }
@@ -48,6 +51,8 @@ async fn events_reach_a_server_that_starts_late() {
     assert!(ractor_debug::flush(Duration::from_secs(5)).await);
     let evs = reader.join().unwrap();
     assert!(matches!(&evs[0], DebugEvent::Hello { app, .. } if app == "tcp-test"));
+    // pre_start, post_start, four messages, post_stop
+    assert!(matches!(evs.last(), Some(DebugEvent::Status { actors, .. }) if actors[0].handled == 7 && actors[0].actor_type == "A"));
     let from: Vec<String> = evs
         .iter()
         .filter_map(|e| match e {

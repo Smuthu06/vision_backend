@@ -195,6 +195,7 @@ async fn fail_and_restart(sup: &str, name: &'static str, m: Msg, text: &str) {
     assert_eq!(row(name, "pre_start").enq_actor, sup, "the spawner is the sender of pre_start");
     let info = ractor_debug::actors().into_iter().rfind(|a| a.alias == name).unwrap();
     assert_eq!(info.parent, Some(s.get_id().pid()));
+    assert_eq!(info.actor_type, "Child");
     wait_for(name).await.stop_and_wait(None, None).await.unwrap();
     sleep(Duration::from_millis(50)).await;
     s.stop_and_wait(None, None).await.unwrap();

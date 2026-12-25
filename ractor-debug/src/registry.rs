@@ -24,12 +24,13 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    pub fn insert(&self, cell: ActorCell, alias: String, parent: Option<u64>) {
+    pub fn insert(&self, cell: ActorCell, alias: String, actor_type: String, parent: Option<u64>) {
         let id = cell.get_id().pid();
         let info = ActorInfo {
             id,
             parent,
             alias,
+            actor_type,
             state: ActorState::Starting,
             handled: 0,
             errors: 0,

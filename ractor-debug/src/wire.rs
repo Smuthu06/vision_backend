@@ -107,6 +107,9 @@ pub struct ActorInfo {
     pub id: u64,
     pub parent: Option<u64>,
     pub alias: String,
+    /// The Rust type that implements the actor.
+    #[serde(default)]
+    pub actor_type: String,
     pub state: ActorState,
     pub handled: u64,
     pub errors: u64,
@@ -123,7 +126,15 @@ pub struct ActorInfo {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DebugEvent {
     Hello { app: String, host: String, pid: u32, version: String },
-    ActorStarted { id: u64, parent: Option<u64>, alias: String, epoch_ms: u64, count_sec: f64 },
+    ActorStarted {
+        id: u64,
+        parent: Option<u64>,
+        alias: String,
+        #[serde(default)]
+        actor_type: String,
+        epoch_ms: u64,
+        count_sec: f64,
+    },
     ActorState { id: u64, state: ActorState, epoch_ms: u64, count_sec: f64 },
     Log(LogRecord),
     Status { actors: Vec<ActorInfo>, dropped_events: u64 },

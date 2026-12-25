@@ -120,7 +120,9 @@ pub fn actors() -> Vec<ActorInfo> {
 /// Wait until everything so far has been sent to the Debug Server. Call before the program ends.
 /// False if that did not happen within `timeout`.
 pub async fn flush(timeout: Duration) -> bool {
-    let Some(c) = debugger().and_then(|d| d.client.as_ref()) else { return true };
+    let Some((d, c)) = debugger().and_then(|d| Some((d, d.client.as_ref()?))) else { return true };
+    // The periodic snapshot can be a second old; send the final totals.
+    c.emit(DebugEvent::Status { actors: d.registry.snapshot(), dropped_events: c.counters.dropped.load(Ordering::Relaxed) });
     let end = Instant::now() + timeout;
     while c.counters.pending.load(Ordering::Relaxed) > 0 {
         if Instant::now() >= end {

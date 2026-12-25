@@ -46,6 +46,9 @@ address and `RACTOR_DEBUG=off` turns debugging off; traced actors then just pass
 
 - **Application Manager:** the supervision tree with state, messages handled, errors, last case, and how long a case
   that is still running has been busy (finds stuck handlers).
+- **Hierarchy:** the same tree as a UML class-style diagram. Each box has the actor's name and Rust type, its live values,
+  and the messages it has handled so far. A filled diamond joins a parent to the actors it supervises. Restarts share one
+  box. Click a box title for its message flow, Shift+click for its state transitions.
 - **Message Log:** Time, Enque Actor/Case, Deque Actor/Case, Via, Message, Data, Dur, Wait, Count. Filter, column
   picker, Pause, Live Logging to CSV, Export CSV.
 - **Message Flow › Sequence diagram:** a lifeline per actor and an arrow per message. Blue = cast, purple = call,

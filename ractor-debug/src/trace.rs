@@ -141,11 +141,12 @@ where
         let id = myself.get_id().pid();
         let alias: Arc<str> = myself.get_name().unwrap_or_else(|| format!("{}#{id}", short_type::<A>())).into();
         let me = self.me.get_or_init(|| Me { id, alias: alias.clone() });
-        d.registry.insert(myself.get_cell(), alias.to_string(), self.parent);
+        d.registry.insert(myself.get_cell(), alias.to_string(), short_type::<A>(), self.parent);
         d.emit(DebugEvent::ActorStarted {
             id,
             parent: self.parent,
             alias: alias.to_string(),
+            actor_type: short_type::<A>(),
             epoch_ms: epoch_ms(),
             count_sec: rel_secs(),
         });
