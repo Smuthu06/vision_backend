@@ -49,6 +49,9 @@ address and `RACTOR_DEBUG=off` turns debugging off; traced actors then just pass
 - **Hierarchy:** the same tree as a UML class-style diagram. Each box has the actor's name and Rust type, its live values,
   and the messages it has handled so far. A filled diamond joins a parent to the actors it supervises. Restarts share one
   box. Click a box title for its message flow, Shift+click for its state transitions.
+  **Message flow** adds an arrow per direction between actors, with message names and counts, and a moving dot for each new
+  message (red if handling it logged an error). Dots appear about half a second after the message was handled, and a busy
+  path shows at most 8 at a time; the counts are always complete for the loaded log. Timer ticks are not drawn.
 - **Message Log:** Time, Enque Actor/Case, Deque Actor/Case, Via, Message, Data, Dur, Wait, Count. Filter, column
   picker, Pause, Live Logging to CSV, Export CSV.
 - **Message Flow › Sequence diagram:** a lifeline per actor and an arrow per message. Blue = cast, purple = call,
