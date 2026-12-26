@@ -66,6 +66,7 @@ fn connect(addr: &str, app: &str, status: &DebugEvent) -> std::io::Result<Conn> 
         host: hostname(),
         pid: std::process::id(),
         version: env!("CARGO_PKG_VERSION").into(),
+        client: "ractor-debug".into(),
     };
     write(&mut w, &hello)?;
     write(&mut w, status)?;

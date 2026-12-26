@@ -122,10 +122,22 @@ pub struct ActorInfo {
     pub stopped_ms: Option<u64>,
 }
 
+fn ractor_client() -> String {
+    "ractor-debug".into()
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DebugEvent {
-    Hello { app: String, host: String, pid: u32, version: String },
+    Hello {
+        app: String,
+        host: String,
+        pid: u32,
+        version: String,
+        /// The library that sends: `ractor-debug` or `asio-debug` (C++).
+        #[serde(default = "ractor_client")]
+        client: String,
+    },
     ActorStarted {
         id: u64,
         parent: Option<u64>,

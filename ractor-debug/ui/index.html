@@ -109,7 +109,7 @@
         <thead><tr><th>Actor</th><th>State</th><th class="num">Handled</th><th class="num">Errors</th><th>Last Case</th><th class="num">Running for</th></tr></thead>
         <tbody id="tree"></tbody>
       </table>
-      <div id="treeEmpty" class="empty">Waiting for an app to connect.<br>In the app: <code>ractor_debug::init("My app", "127.0.0.1:5401")</code>, and spawn actors with <code>spawn_traced</code>.</div>
+      <div id="treeEmpty" class="empty">Waiting for an app to connect.<br>In the app: <code>ractor_debug::init("My app", "127.0.0.1:5401")</code>, and spawn actors with <code>spawn_traced</code>.<br>In C++: <code>asio_debug::init("My app", "127.0.0.1:5401");</code></div>
     </div>
   </section>
 
@@ -299,7 +299,7 @@ function renderTree(a, now) {
   const tb = $("tree");
   $("treeEmpty").classList.toggle("hidden", !!(a && a.actors.length));
   if (!a) { tb.innerHTML = ""; $("appcard").innerHTML = ""; return; }
-  $("appcard").innerHTML = `<b>${esc(a.alias)}</b> on <b>${esc(a.host || a.ip)}</b> (${esc(a.ip)}) · pid ${a.pid} · ractor-debug ${esc(a.version)} · ` +
+  $("appcard").innerHTML = `<b>${esc(a.alias)}</b> on <b>${esc(a.host || a.ip)}</b> (${esc(a.ip)}) · pid ${a.pid} · ${esc(a.client)} ${esc(a.version)} · ` +
     (a.connected ? `<span style="color:var(--ok)">connected</span>` : `<span>disconnected, last seen ${fmtTime(a.last_seen_ms)}</span>`) +
     ` · ${a.rows.toLocaleString()} log rows` + (a.dropped_events ? ` · <span class="errtxt">${a.dropped_events} debug events dropped by the client</span>` : "") +
     (a.live_logging ? ` · logging to <b>${esc(a.live_logging)}</b>` : "");
@@ -1006,7 +1006,7 @@ function renderHierarchy() {
       const n = live(k).length;
       o.push(`<text x="${kx + 6}" y="${k.y - 6}" font-size="11" fill="#8793a1">${n}</text>`);
     });
-    o.push(`<path data-tip="${addTip(`<b>${esc(b.name)}</b> supervises ${b.kids.map(k => esc(k.name)).join(", ")}\nThe filled diamond is UML composition: when\nthe parent ends, ractor ends its children.`)}" d="M${px},${py} l7,9 l-7,9 l-7,-9 z" fill="#8793a1"/>`);
+    o.push(`<path data-tip="${addTip(`<b>${esc(b.name)}</b> supervises ${b.kids.map(k => esc(k.name)).join(", ")}\nThe filled diamond is UML composition: ${app.client === "asio-debug" ? "the\nparent owns its children." : "when\nthe parent ends, ractor ends its children."}`)}" d="M${px},${py} l7,9 l-7,9 l-7,-9 z" fill="#8793a1"/>`);
   })());
   if (showFlow) drawLinks(o, links, ext, top.map((y, i) => y + levels[i]), Math.max(...all.map(b => b.x + b.w)));
   all.forEach(b => {

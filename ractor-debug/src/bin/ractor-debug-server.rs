@@ -88,6 +88,7 @@ struct AppLog {
     ip: String,
     pid: u32,
     version: String,
+    client: String,
     connections: u32,
     first_seen_ms: u64,
     last_seen_ms: u64,
@@ -110,6 +111,7 @@ impl AppLog {
             ip,
             pid: 0,
             version: String::new(),
+            client: String::new(),
             connections: 0,
             first_seen_ms: now,
             last_seen_ms: now,
@@ -252,7 +254,7 @@ fn client(srv: &Server, stream: TcpStream) {
             }
         };
         let mut apps = srv.apps.lock().unwrap();
-        if let DebugEvent::Hello { app, host, pid, version, .. } = &ev {
+        if let DebugEvent::Hello { app, host, pid, version, client } = &ev {
             let k = format!("{app}@{ip}");
             let st = apps.entry(k.clone()).or_insert_with(|| AppLog::new(k.clone(), app.clone(), ip.clone()));
             if st.pid != *pid {
@@ -261,6 +263,7 @@ fn client(srv: &Server, stream: TcpStream) {
             st.host = host.clone();
             st.pid = *pid;
             st.version = version.clone();
+            st.client = client.clone();
             st.connections += 1;
             println!("+ {k} (pid {pid}, host {host}) connected");
             key = Some(k);
@@ -408,7 +411,7 @@ fn route(srv: &Server, method: &str, path: &str, q: &BTreeMap<String, String>) -
                 .map(|a| {
                     json!({
                         "key": a.key, "alias": a.alias, "host": a.host, "ip": a.ip, "pid": a.pid,
-                        "version": a.version, "connected": a.connections > 0,
+                        "version": a.version, "client": a.client, "connected": a.connections > 0,
                         "first_seen_ms": a.first_seen_ms, "last_seen_ms": a.last_seen_ms,
                         "dropped_events": a.dropped_events, "rows": a.log.len(), "errors": a.errors,
                         "last_seq": a.next_seq - 1,
